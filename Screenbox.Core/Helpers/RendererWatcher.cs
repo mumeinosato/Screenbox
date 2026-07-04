@@ -44,6 +44,13 @@ public sealed class RendererWatcher : IDisposable
         {
             IsStarted = true;
         }
+        else
+        {
+            _discoverer.ItemAdded -= OnItemAdded;
+            _discoverer.ItemDeleted -= OnItemDeleted;
+            _discoverer.Dispose();
+            _discoverer = null;
+        }
         return started;
     }
 

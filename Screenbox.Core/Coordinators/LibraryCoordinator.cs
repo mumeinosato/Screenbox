@@ -81,6 +81,7 @@ public sealed class LibraryCoordinator : ILibraryCoordinator
     {
         if (_context.MusicStorageLibrary is null || _musicQuery is null) return;
         _musicFetchCts?.Cancel();
+        _musicFetchCts?.Dispose();
         using CancellationTokenSource cts = new();
         _musicFetchCts = cts;
         _context.IsLoadingMusic = true;
@@ -113,6 +114,7 @@ public sealed class LibraryCoordinator : ILibraryCoordinator
     {
         if (_context.VideosStorageLibrary is null || _videosQuery is null) return;
         _videosFetchCts?.Cancel();
+        _videosFetchCts?.Dispose();
         using CancellationTokenSource cts = new();
         _videosFetchCts = cts;
         _context.IsLoadingVideos = true;

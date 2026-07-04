@@ -84,6 +84,8 @@ public sealed partial class CompositeTrackPickerViewModel : ObservableRecipient,
     public async void Receive(QueueCurrentItemChangedMessage message)
     {
         _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = null;
         if (MediaPlayer is not VlcMediaPlayer player) return;
         if (message.Value is not { Source: StorageFile file, MediaType: MediaPlaybackType.Video } media)
             return;
