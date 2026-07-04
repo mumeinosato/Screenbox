@@ -42,9 +42,26 @@ public sealed partial class CompositeTrackPicker : UserControl
         this.InitializeComponent();
         DataContext = Ioc.Default.GetRequiredService<CompositeTrackPickerViewModel>();
 
-        ViewModel.SubtitleTracks.CollectionChanged += (_, _) => RebuildSubtitleDisplayList();
-        ViewModel.AudioTracks.CollectionChanged += (_, _) => RebuildAudioDisplayList();
-        ViewModel.VideoTracks.CollectionChanged += (_, _) => RebuildVideoDisplayList();
+        ViewModel.SubtitleTracks.CollectionChanged += OnSubtitleTracksCollectionChanged;
+        ViewModel.AudioTracks.CollectionChanged += OnAudioTracksCollectionChanged;
+        ViewModel.VideoTracks.CollectionChanged += OnVideoTracksCollectionChanged;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnSubtitleTracksCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => RebuildSubtitleDisplayList();
+
+    private void OnAudioTracksCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => RebuildAudioDisplayList();
+
+    private void OnVideoTracksCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => RebuildVideoDisplayList();
+
+    private void OnUnloaded(object sender, Windows.UI.Xaml.RoutedEventArgs e)
+    {
+        ViewModel.SubtitleTracks.CollectionChanged -= OnSubtitleTracksCollectionChanged;
+        ViewModel.AudioTracks.CollectionChanged -= OnAudioTracksCollectionChanged;
+        ViewModel.VideoTracks.CollectionChanged -= OnVideoTracksCollectionChanged;
     }
 
     /// <summary>Formats a track's display name, falling back to "Track N" when the label is empty.</summary>
