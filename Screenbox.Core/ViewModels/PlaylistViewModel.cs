@@ -3,16 +3,19 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
+using CommunityToolkit.WinUI;
 using Screenbox.Core.Enums;
 using Screenbox.Core.Factories;
 using Screenbox.Core.Messages;
 using Screenbox.Core.Models;
 using Screenbox.Core.Services;
+using Windows.System;
 
 namespace Screenbox.Core.ViewModels;
 
@@ -33,18 +36,29 @@ public partial class PlaylistViewModel : ObservableRecipient
 
     private readonly IPlaylistService _playlistService;
     private readonly MediaViewModelFactory _mediaFactory;
+    private readonly DispatcherQueue _dispatcherQueue;
+    private readonly DispatcherQueueTimer _playlistSaveTimer;
 
     public PlaylistViewModel(IPlaylistService playlistService, MediaViewModelFactory mediaFactory)
     {
         _playlistService = playlistService;
         _mediaFactory = mediaFactory;
+        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        _playlistSaveTimer = _dispatcherQueue.CreateTimer();
 
         Items.CollectionChanged += Items_CollectionChanged;
     }
 
-    private void Items_CollectionChanged(object sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    private void Items_CollectionChanged(object sender, NotifyCollectionChangedEventArgs e)
     {
         OnPropertyChanged(nameof(ItemsCount));
+
+        // Ensures the playlist is up to date when items are reordered, as the ListViewBase
+        // reorder operation sends Remove/Add actions instead of a Move action.
+        if (e.Action == NotifyCollectionChangedAction.Add)
+        {
+            _playlistSaveTimer.Debounce(() => UpdatePlaylist(), TimeSpan.FromMilliseconds(100));
+        }
     }
 
     public Playlist ToPlaylist()
@@ -52,18 +66,23 @@ public partial class PlaylistViewModel : ObservableRecipient
         return new Playlist(0, Items);
     }
 
-    public void Load(PersistentPlaylist persistentPlaylist)
+    public void Load(PlaylistRecordDto persistentPlaylist)
     {
         if (!Guid.TryParse(persistentPlaylist.Id, out _id)) return;
         Name = persistentPlaylist.DisplayName;
         LastUpdated = persistentPlaylist.LastUpdated;
         Items.Clear();
+        var itemSet = new HashSet<MediaViewModel>(persistentPlaylist.Items.Count);
+
+        var albumFactory = new AlbumViewModelFactory();
+        var artistFactory = new ArtistViewModelFactory();
+
         foreach (var item in persistentPlaylist.Items)
         {
             try
             {
-                var vm = ToMediaViewModel(item);
-                Items.Add(Items.Contains(vm) ? new MediaViewModel(vm) : vm);
+                var vm = ToMediaViewModel(item, albumFactory, artistFactory);
+                Items.Add(itemSet.Add(vm) ? vm : new MediaViewModel(vm));
             }
             catch { }
         }
@@ -91,27 +110,43 @@ public partial class PlaylistViewModel : ObservableRecipient
             Items.Add(Items.Contains(item) ? new MediaViewModel(item) : item);
         }
 
-        await SaveAsync();
+        //await SaveAsync();
         Messenger.Send(new PlaylistItemsAddedNotificationMessage(Name, items.Count));
     }
 
-    private PersistentPlaylist ToPersistentPlaylist()
+    public async Task AddItemsAtIndexAsync(IReadOnlyList<MediaViewModel> items, int insertIndex = -1)
     {
-        return new PersistentPlaylist
+        if (items.Count == 0) return;
+
+        foreach (var item in items)
+        {
+            if (insertIndex < 0 || insertIndex >= Items.Count)
+            {
+                Items.Add(Items.Contains(item) ? new MediaViewModel(item) : item);
+            }
+            else
+            {
+                Items.Insert(insertIndex, Items.Contains(item) ? new MediaViewModel(item) : item);
+                insertIndex++;
+            }
+        }
+
+        //await SaveAsync();
+        Messenger.Send(new PlaylistItemsAddedNotificationMessage(Name, items.Count));
+    }
+
+    private PlaylistRecordDto ToPersistentPlaylist()
+    {
+        return new PlaylistRecordDto
         {
             Id = _id.ToString(),
             DisplayName = Name,
             LastUpdated = LastUpdated,
-            Items = Items.Select(m => new PersistentMediaRecord(
-                m.Name,
-                m.Location,
-                m.MediaType == MediaPlaybackType.Music ? m.MediaInfo.MusicProperties : m.MediaInfo.VideoProperties,
-                m.DateAdded
-            )).ToList()
+            Items = Items.Select(ToRawMediaRecord).ToList()
         };
     }
 
-    private MediaViewModel ToMediaViewModel(PersistentMediaRecord record)
+    private MediaViewModel ToMediaViewModel(RawMediaRecordDto record, AlbumViewModelFactory albumFactory, ArtistViewModelFactory artistFactory)
     {
         MediaViewModel media;
         bool existing = false;
@@ -138,17 +173,108 @@ public partial class PlaylistViewModel : ObservableRecipient
             if (!string.IsNullOrEmpty(record.Title))
                 media.Name = record.Title;
 
-            media.MediaInfo = record.Properties != null
-                ? new MediaInfo(record.Properties)
-                : new MediaInfo(record.MediaType, record.Title, record.Year, record.Duration);
+            media.MediaInfo = CreateMediaInfo(record);
+
+            if (media.MediaType == MediaPlaybackType.Music)
+            {
+                // Placeholder album and artist for media list view.
+                // This path can happen when playlist is loaded before the music library is loaded
+                albumFactory.AddSong(media);
+                artistFactory.AddSong(media);
+                media.Album = albumFactory.SongsToAlbums[media];
+                media.Artists = artistFactory.SongsToArtists[media].ToArray();
+            }
 
             if (record.DateAdded != default)
             {
-                DateTimeOffset utcTime = DateTime.SpecifyKind(record.DateAdded, DateTimeKind.Utc);
-                media.DateAdded = utcTime.ToLocalTime();
+                media.DateAdded = record.DateAdded.ToLocalTime();
             }
         }
 
         return media;
+    }
+
+    private static RawMediaRecordDto ToRawMediaRecord(MediaViewModel media)
+    {
+        return new RawMediaRecordDto
+        {
+            Path = media.Location,
+            Title = media.Name,
+            MediaType = media.MediaType,
+            DateAdded = media.DateAdded,
+            Duration = media.Duration,
+            Year = media.MediaType == MediaPlaybackType.Music
+                ? media.MediaInfo.MusicProperties.Year
+                : media.MediaInfo.VideoProperties.Year,
+            Artist = media.MediaInfo.MusicProperties.Artist,
+            Album = media.MediaInfo.MusicProperties.Album,
+            AlbumArtist = media.MediaInfo.MusicProperties.AlbumArtist,
+            Composers = media.MediaInfo.MusicProperties.Composers,
+            Genre = media.MediaInfo.MusicProperties.Genre,
+            TrackNumber = media.MediaInfo.MusicProperties.TrackNumber,
+            Bitrate = media.MediaInfo.MusicProperties.Bitrate,
+            Subtitle = media.MediaInfo.VideoProperties.Subtitle,
+            Producers = media.MediaInfo.VideoProperties.Producers,
+            Writers = media.MediaInfo.VideoProperties.Writers,
+            Width = media.MediaInfo.VideoProperties.Width,
+            Height = media.MediaInfo.VideoProperties.Height,
+            VideoBitrate = media.MediaInfo.VideoProperties.Bitrate,
+        };
+    }
+
+    private static MediaInfo CreateMediaInfo(RawMediaRecordDto record)
+    {
+        if (record.MediaType == MediaPlaybackType.Music)
+        {
+            return new MediaInfo(new MusicInfo
+            {
+                Title = record.Title,
+                Artist = record.Artist,
+                Album = record.Album,
+                AlbumArtist = record.AlbumArtist,
+                Composers = record.Composers,
+                Genre = record.Genre,
+                TrackNumber = record.TrackNumber,
+                Year = record.Year,
+                Duration = record.Duration,
+                Bitrate = record.Bitrate,
+            });
+        }
+
+        if (record.MediaType == MediaPlaybackType.Video)
+        {
+            return new MediaInfo(new VideoInfo
+            {
+                Title = record.Title,
+                Subtitle = record.Subtitle,
+                Producers = record.Producers,
+                Writers = record.Writers,
+                Year = record.Year,
+                Duration = record.Duration,
+                Width = record.Width,
+                Height = record.Height,
+                Bitrate = record.VideoBitrate,
+            });
+        }
+
+        return new MediaInfo(record.MediaType, record.Title, record.Year, record.Duration);
+    }
+
+    private void UpdatePlaylist()
+    {
+        if (_dispatcherQueue.HasThreadAccess)
+        {
+            _dispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    await SaveAsync();
+                }
+                catch (Exception ex)
+                {
+                    LogService.Log(ex);
+                }
+            });
+        }
     }
 }
